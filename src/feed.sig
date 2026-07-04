@@ -56,7 +56,15 @@ sig
 
   (* RFC-822 date used by RSS <pubDate>/<lastBuildDate>, always in GMT, e.g.
      "Mon, 06 Sep 2021 16:45:00 GMT". Formatted deterministically from the
-     datetime fields (sml-datetime has no RFC-822 helper). *)
+     datetime fields (sml-datetime has no RFC-822 helper).
+
+     parseRfc822 returns NONE on any malformed input and NEVER raises. Every
+     numeric field (year/month/day/hh/mm/ss and the timezone offset) is parsed
+     through a bounds-checked conversion against a fixed 32-bit range, and every
+     substring is length-guarded, so an over-range digit run (past 2^31) or a
+     truncated timezone token yields NONE identically on MLton (32-bit default
+     int) and Poly/ML (63-bit int) instead of raising Overflow /
+     Subscript on one and silently succeeding on the other. *)
   val formatRfc822 : datetime -> string
   val parseRfc822  : string -> datetime option
 

@@ -16,7 +16,7 @@ read from the environment, and element/attribute ordering on output is fixed.
 
 ## Status
 
-- 37 assertions, green on MLton and Poly/ML (byte-identical output).
+- 46 assertions, green on MLton and Poly/ML (byte-identical output).
 - Vendors `sml-xml` (+ `sml-unicode`) and `sml-datetime` (Layout B), so the repo
   builds standalone.
 - RFC-conformant dates: RSS `pubDate`/`lastBuildDate` use **RFC 822**
@@ -24,6 +24,12 @@ read from the environment, and element/attribute ordering on output is fixed.
   (`2021-09-06T16:45:00Z`). RFC-822 formatting/parsing is derived deterministically
   from the datetime fields (sml-datetime has no RFC-822 helper); RFC-3339 reuses
   `DateTime.formatDateTimeISO` / `parseDateTimeISO`.
+- Robust date parsing: `parseRfc822` returns `NONE` on malformed input and never
+  raises. Numeric date/time/timezone fields go through a 32-bit-bounded checked
+  conversion and substrings are length-guarded, so an over-range year (past 2^31)
+  or a truncated timezone yields `NONE` identically on both compilers — MLton's
+  32-bit `int` no longer raises `Overflow` while Poly/ML's wider 63-bit
+  `int` no longer silently accepts the out-of-range value.
 - Round-trips: parsing then regenerating then re-parsing yields a structurally
   equal model, and the RSS model survives a full RSS → Atom → model conversion.
 

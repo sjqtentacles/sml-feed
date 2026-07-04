@@ -125,8 +125,9 @@ struct
   (* Small bound that fits the default 32-bit int (e.g. MLton). *)
   val nanosPerSecond = 1000000000
 
-  (* Wide constants for sub-day / instant arithmetic. LargeInt is 64-bit on
-     MLton and arbitrary precision on Poly/ML, so these stay exact. *)
+  (* Wide constants for sub-day / instant arithmetic. LargeInt is arbitrary
+     precision (IntInf) on both MLton and Poly/ML, so these stay exact even
+     though the default `int` is fixed-width (32-bit MLton, 63-bit Poly/ML). *)
   val billion        : LargeInt.int = 1000000000
   val secondsPerDayL : LargeInt.int = 86400
 

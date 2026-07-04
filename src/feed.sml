@@ -44,6 +44,28 @@ struct
 
   fun nth (xs, i) = List.nth (xs, i)
 
+  (* ---- checked parsing primitives (never raise) ------------------------- *)
+
+  (* Largest value representable in a 32-bit int. Used as a FIXED literal bound
+     (not Int.maxInt, which is NONE on Poly/ML) so that a digit string past the
+     32-bit range yields NONE on BOTH compilers rather than raising Overflow on
+     MLton and silently succeeding on Poly/ML. Parse in IntInf (arbitrary
+     precision on both), bounds-check, then narrow. *)
+  val int32Max : IntInf.int = 2147483647
+
+  fun intOfString s : int option =
+    case IntInf.fromString s of
+      NONE => NONE
+    | SOME n =>
+        if n < ~int32Max - 1 orelse n > int32Max then NONE
+        else SOME (IntInf.toInt n)
+
+  (* Bounds-checked substring: NONE instead of Subscript on a short string. *)
+  fun substringOpt (s, i, n) : string option =
+    if i >= 0 andalso n >= 0 andalso i + n <= String.size s
+    then SOME (String.substring (s, i, n))
+    else NONE
+
   fun formatRfc822 (d : datetime) : string =
     let
       val { date, time } = d
@@ -56,25 +78,34 @@ struct
       ^ pad2 hour ^ ":" ^ pad2 minute ^ ":" ^ pad2 second ^ " GMT"
     end
 
-  (* 1-based month index from an English abbreviation; raises on a bad name. *)
+  (* 1-based month index from an English abbreviation; NONE on a bad name. *)
   fun monthIndex name =
     let
-      fun go (_, []) = raise Feed "bad month"
-        | go (i, m :: ms) = if m = name then i else go (i + 1, ms)
+      fun go (_, []) = NONE
+        | go (i, m :: ms) = if m = name then SOME i else go (i + 1, ms)
     in go (1, monNames) end
 
-  (* Minutes east of UTC for an RFC-822 zone token; raises on an unknown one. *)
-  fun tzOffsetMinutes tz =
-    if tz = "GMT" orelse tz = "UT" orelse tz = "UTC" orelse tz = "Z" then 0
+  (* Minutes east of UTC for an RFC-822 zone token; NONE on an unknown or
+     malformed one. Every substring/conversion is bounds- and range-checked so
+     a short ("+01"), empty ("+") or over-range numeric offset yields NONE
+     rather than raising Subscript or Overflow. *)
+  fun tzOffsetMinutes tz : int option =
+    if tz = "GMT" orelse tz = "UT" orelse tz = "UTC" orelse tz = "Z"
+    then SOME 0
     else if String.size tz = 5
             andalso (String.sub (tz, 0) = #"+" orelse String.sub (tz, 0) = #"-")
     then
       let
         val sign = if String.sub (tz, 0) = #"-" then ~1 else 1
-        val hh = valOf (Int.fromString (String.substring (tz, 1, 2)))
-        val mm = valOf (Int.fromString (String.substring (tz, 3, 2)))
-      in sign * (hh * 60 + mm) end
-    else raise Feed "bad timezone"
+      in
+        case (substringOpt (tz, 1, 2), substringOpt (tz, 3, 2)) of
+          (SOME hhs, SOME mms) =>
+            (case (intOfString hhs, intOfString mms) of
+               (SOME hh, SOME mm) => SOME (sign * (hh * 60 + mm))
+             | _ => NONE)
+        | _ => NONE
+      end
+    else NONE
 
   fun parseRfc822 s =
     let
@@ -87,30 +118,35 @@ struct
             if String.size t > 0 andalso String.sub (t, String.size t - 1) = #","
             then rest else toks0
         | [] => []
+      infix >>=
+      fun (x >>= f) = case x of SOME v => f v | NONE => NONE
     in
+      (* Every field is parsed through a checked conversion that yields NONE
+         (never raises Overflow/Subscript) on a malformed or over-range token,
+         so a hostile date threads straight to the documented NONE result and
+         behaves identically on MLton and Poly/ML. *)
       case toks of
         [dd, mon, yyyy, hms, tz] =>
-          ((let
-              val day   = valOf (Int.fromString dd)
-              val month = monthIndex mon
-              val year  = valOf (Int.fromString yyyy)
-              val parts = String.tokens (fn c => c = #":") hms
-              val (h, mi, sec) =
-                case parts of
-                  [a, b, c] => (valOf (Int.fromString a),
-                                valOf (Int.fromString b),
-                                valOf (Int.fromString c))
-                | _ => raise Feed "bad time"
-              val off = tzOffsetMinutes tz
-              val base : datetime =
-                { date = { year = year, month = month, day = day }
-                , time = { hour = h, minute = mi, second = sec, nano = 0 } }
-            in
-              if off = 0 then SOME base
-              else SOME (DateTime.fromEpochSecond
-                           (DateTime.toEpochSecond base
-                            - LargeInt.fromInt (off * 60)))
-            end) handle _ => NONE)
+          intOfString dd    >>= (fn day =>
+          monthIndex mon    >>= (fn month =>
+          intOfString yyyy  >>= (fn year =>
+          (case String.tokens (fn c => c = #":") hms of
+             [a, b, c] =>
+               intOfString a >>= (fn h =>
+               intOfString b >>= (fn mi =>
+               intOfString c >>= (fn sec => SOME (h, mi, sec))))
+           | _ => NONE)              >>= (fn (h, mi, sec) =>
+          tzOffsetMinutes tz >>= (fn off =>
+          let
+            val base : datetime =
+              { date = { year = year, month = month, day = day }
+              , time = { hour = h, minute = mi, second = sec, nano = 0 } }
+          in
+            if off = 0 then SOME base
+            else SOME (DateTime.fromEpochSecond
+                         (DateTime.toEpochSecond base
+                          - LargeInt.fromInt (off * 60)))
+          end)))))
       | _ => NONE
     end
 

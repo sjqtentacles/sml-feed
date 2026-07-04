@@ -85,6 +85,41 @@ struct
       val () = checkBool "parse RFC-3339 round-trips"
                  (true, F.parseRfc3339 "2021-09-06T16:45:00Z" = SOME d1)
 
+      (* ---- malformed / hostile date input (must never raise) ----------- *)
+      (* On MLton the default int is 32-bit, so an unchecked Int.fromString on
+         a digit string past 2^31 RAISES Overflow (Poly/ML silently succeeds).
+         A truncated timezone/date string can drive an unguarded substring off
+         the end and RAISE Subscript. The parser's documented failure path for
+         a bad date is NONE; it must reach it WITHOUT ever raising, identically
+         on both compilers. Each check runs the parser inside checkRaises-free
+         code and asserts it neither raised nor produced a spurious SOME. *)
+      fun parses822NoRaise s =
+        (F.parseRfc822 s; true) handle _ => false
+      val () = section "malformed dates never raise (bounded fields)"
+      (* (a) year past 2^31 -> NONE, no Overflow *)
+      val () = checkBool "huge year does not raise"
+                 (true, parses822NoRaise "Mon, 06 Sep 9999999999 16:45:00 GMT")
+      val () = checkBool "huge year -> NONE"
+                 (true, F.parseRfc822 "Mon, 06 Sep 9999999999 16:45:00 GMT" = NONE)
+      (* out-of-range hour/second digits also over 2^31 *)
+      val () = checkBool "huge time field does not raise"
+                 (true, parses822NoRaise "Mon, 06 Sep 2021 99999999999:45:00 GMT")
+      (* numeric tz offset with a digit run past 2^31 *)
+      val () = checkBool "huge tz offset does not raise"
+                 (true, parses822NoRaise "Mon, 06 Sep 2021 16:45:00 +9999999999")
+      (* (b) truncated / short timezone -> NONE, no Subscript *)
+      val () = checkBool "truncated tz does not raise"
+                 (true, parses822NoRaise "Mon, 06 Sep 2021 16:45:00 +01")
+      val () = checkBool "truncated tz -> NONE"
+                 (true, F.parseRfc822 "Mon, 06 Sep 2021 16:45:00 +01" = NONE)
+      val () = checkBool "one-char tz does not raise"
+                 (true, parses822NoRaise "Mon, 06 Sep 2021 16:45:00 +")
+      (* a normal, valid RFC-822 date still parses correctly *)
+      val () = checkBool "valid date still parses after guards"
+                 (true, F.parseRfc822 "Mon, 06 Sep 2021 16:45:00 GMT" = SOME d1)
+      val () = checkBool "valid numeric-offset date still parses"
+                 (true, F.parseRfc822 "Mon, 06 Sep 2021 16:45:00 +0000" = SOME d1)
+
       (* ---- RSS parsing ------------------------------------------------- *)
       val rss = F.parseRss rssDoc
       val () = section "parseRss: channel fields"
