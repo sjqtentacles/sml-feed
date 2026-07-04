@@ -31,7 +31,8 @@ sig
 
   val dayOfWeek : date -> int                (* 0 = Sunday .. 6 = Saturday *)
 
-  val parseISO  : string -> date option      (* strict YYYY-MM-DD *)
+  val parseISO  : string -> date option      (* strict YYYY-MM-DD; year bounded
+                                                to signed 32-bit, else NONE *)
   val formatISO : date -> string             (* zero-padded YYYY-MM-DD *)
 
   (* ---- Time of day -------------------------------------------------------
