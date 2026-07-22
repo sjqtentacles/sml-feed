@@ -1,5 +1,7 @@
 # sml-feed
 
+[![CI](https://github.com/sjqtentacles/sml-feed/actions/workflows/ci.yml/badge.svg)](https://github.com/sjqtentacles/sml-feed/actions/workflows/ci.yml)
+
 A unified **RSS 2.0** + **Atom 1.0** feed parser and generator in pure Standard
 ML. One `feed` value reads from (and writes to) either syndication format, so
 you can parse RSS and emit Atom (or vice versa) through a single model.
