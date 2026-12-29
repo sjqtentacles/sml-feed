@@ -46,25 +46,20 @@ struct
 
   (* ---- checked parsing primitives (never raise) ------------------------- *)
 
-  (* Largest value representable in a 32-bit int. Used as a FIXED literal bound
-     (not Int.maxInt, which is NONE on Poly/ML) so that a digit string past the
-     32-bit range yields NONE on BOTH compilers rather than raising Overflow on
-     MLton and silently succeeding on Poly/ML. Parse in IntInf (arbitrary
-     precision on both), bounds-check, then narrow. *)
-  val int32Max : IntInf.int = 2147483647
-
-  fun intOfString s : int option =
-    case IntInf.fromString s of
-      NONE => NONE
-    | SOME n =>
-        if n < ~int32Max - 1 orelse n > int32Max then NONE
-        else SOME (IntInf.toInt n)
-
-  (* Bounds-checked substring: NONE instead of Subscript on a short string. *)
-  fun substringOpt (s, i, n) : string option =
-    if i >= 0 andalso n >= 0 andalso i + n <= String.size s
-    then SOME (String.substring (s, i, n))
+  (* A run of `lo` to `hi` decimal digits and nothing else. No caller passes
+     hi > 4, so the conversion cannot overflow. *)
+  fun digits (lo, hi) s : int option =
+    if String.size s >= lo andalso String.size s <= hi
+       andalso CharVector.all Char.isDigit s
+    then Int.fromString s
     else NONE
+
+  (* RFC 3339 allows four-digit years only, and epoch arithmetic on far larger
+     years would overflow MLton's 32-bit int; both parsers keep to this range. *)
+  fun yearInRange y = y >= 0 andalso y <= 9999
+
+  fun checkYear (d : datetime) =
+    if yearInRange (#year (#date d)) then SOME d else NONE
 
   fun formatRfc822 (d : datetime) : string =
     let
@@ -74,38 +69,59 @@ struct
       val dow = nth (dayNames, DateTime.dayOfWeek date)
       val mon = nth (monNames, month - 1)
     in
-      dow ^ ", " ^ pad2 day ^ " " ^ mon ^ " " ^ Int.toString year ^ " "
+      dow ^ ", " ^ pad2 day ^ " " ^ mon ^ " "
+      (* four digits, so that parseRfc822 does not take it for a short year *)
+      ^ StringCvt.padLeft #"0" 4 (Int.toString year) ^ " "
       ^ pad2 hour ^ ":" ^ pad2 minute ^ ":" ^ pad2 second ^ " GMT"
     end
 
-  (* 1-based month index from an English abbreviation; NONE on a bad name. *)
+  fun upper s = String.map Char.toUpper s
+
+  (* 1-based month index from an English abbreviation, in any letter case;
+     NONE on a bad name. *)
   fun monthIndex name =
     let
+      val name = upper name
       fun go (_, []) = NONE
-        | go (i, m :: ms) = if m = name then SOME i else go (i + 1, ms)
+        | go (i, m :: ms) = if upper m = name then SOME i else go (i + 1, ms)
     in go (1, monNames) end
 
-  (* Minutes east of UTC for an RFC-822 zone token; NONE on an unknown or
-     malformed one. Every substring/conversion is bounds- and range-checked so
-     a short ("+01"), empty ("+") or over-range numeric offset yields NONE
-     rather than raising Subscript or Overflow. *)
+  (* The year token: four digits are literal; RFC 2822 section 4.3 reads 00-49
+     as 20xx, and 50-99 or any three digits as 1900 plus the value. *)
+  fun yearOf s =
+    case digits (2, 4) s of
+      NONE => NONE
+    | SOME y =>
+        SOME (case String.size s of
+                4 => y
+              | 2 => if y <= 49 then 2000 + y else 1900 + y
+              | _ => 1900 + y)
+
+  (* The named zones of RFC 822 section 5.1, in hours east of UTC. The
+     single-letter military zones other than Z are left out: RFC 2822 section
+     4.3 notes that RFC 822 defined their signs wrongly. *)
+  val zoneHours =
+    [ ("GMT", 0), ("UT", 0), ("UTC", 0), ("Z", 0)
+    , ("EST", ~5), ("EDT", ~4), ("CST", ~6), ("CDT", ~5)
+    , ("MST", ~7), ("MDT", ~6), ("PST", ~8), ("PDT", ~7) ]
+
+  (* Minutes east of UTC for an RFC-822 zone token (a name in any letter case,
+     or a sign and four digits HHMM); NONE on an unknown or malformed one. *)
   fun tzOffsetMinutes tz : int option =
-    if tz = "GMT" orelse tz = "UT" orelse tz = "UTC" orelse tz = "Z"
-    then SOME 0
-    else if String.size tz = 5
-            andalso (String.sub (tz, 0) = #"+" orelse String.sub (tz, 0) = #"-")
-    then
-      let
-        val sign = if String.sub (tz, 0) = #"-" then ~1 else 1
-      in
-        case (substringOpt (tz, 1, 2), substringOpt (tz, 3, 2)) of
-          (SOME hhs, SOME mms) =>
-            (case (intOfString hhs, intOfString mms) of
-               (SOME hh, SOME mm) => SOME (sign * (hh * 60 + mm))
-             | _ => NONE)
-        | _ => NONE
-      end
-    else NONE
+    case List.find (fn (z, _) => z = upper tz) zoneHours of
+      SOME (_, h) => SOME (h * 60)
+    | NONE =>
+        if String.size tz = 5
+           andalso (String.sub (tz, 0) = #"+" orelse String.sub (tz, 0) = #"-")
+        then
+          case (digits (2, 2) (String.substring (tz, 1, 2)),
+                digits (2, 2) (String.substring (tz, 3, 2))) of
+            (SOME hh, SOME mm) =>
+              if hh <= 23 andalso mm <= 59
+              then SOME ((if String.sub (tz, 0) = #"-" then ~1 else 1) * (hh * 60 + mm))
+              else NONE
+          | _ => NONE
+        else NONE
 
   fun parseRfc822 s =
     let
@@ -122,48 +138,77 @@ struct
       fun (x >>= f) = case x of SOME v => f v | NONE => NONE
     in
       (* Every field is parsed through a checked conversion that yields NONE
-         (never raises Overflow/Subscript) on a malformed or over-range token,
-         so a hostile date threads straight to the documented NONE result and
-         behaves identically on MLton and Poly/ML. *)
+         on a malformed token, and the date and time are validated before any
+         arithmetic, so a hostile date threads straight to the documented NONE
+         result and behaves identically on MLton and Poly/ML. *)
       case toks of
         [dd, mon, yyyy, hms, tz] =>
-          intOfString dd    >>= (fn day =>
+          digits (1, 2) dd  >>= (fn day =>
           monthIndex mon    >>= (fn month =>
-          intOfString yyyy  >>= (fn year =>
+          yearOf yyyy       >>= (fn year =>
           (case String.tokens (fn c => c = #":") hms of
              [a, b, c] =>
-               intOfString a >>= (fn h =>
-               intOfString b >>= (fn mi =>
-               intOfString c >>= (fn sec => SOME (h, mi, sec))))
+               digits (1, 2) a >>= (fn h =>
+               digits (1, 2) b >>= (fn mi =>
+               digits (1, 2) c >>= (fn sec => SOME (h, mi, sec))))
+           | [a, b] =>                       (* the seconds are optional *)
+               digits (1, 2) a >>= (fn h =>
+               digits (1, 2) b >>= (fn mi => SOME (h, mi, 0)))
            | _ => NONE)              >>= (fn (h, mi, sec) =>
           tzOffsetMinutes tz >>= (fn off =>
           let
+            (* sml-datetime has no leap seconds, so second 60 is checked and
+               shifted as 59 and put back afterwards; offsets are whole
+               minutes and leave the seconds alone *)
+            val leap = sec = 60
             val base : datetime =
               { date = { year = year, month = month, day = day }
-              , time = { hour = h, minute = mi, second = sec, nano = 0 } }
+              , time = { hour = h, minute = mi
+                       , second = if leap then 59 else sec, nano = 0 } }
+            fun restore ({ date, time = { hour, minute, second, nano } } : datetime) =
+              { date = date
+              , time = { hour = hour, minute = minute
+                       , second = if leap then 60 else second, nano = nano } }
           in
-            if off = 0 then SOME base
-            else SOME (DateTime.fromEpochSecond
-                         (DateTime.toEpochSecond base
-                          - LargeInt.fromInt (off * 60)))
+            if not (DateTime.isValidDateTime base) then NONE
+            else if off = 0 then SOME (restore base)
+            else Option.map restore
+                   (checkYear (DateTime.fromEpochSecond
+                                 (DateTime.toEpochSecond base
+                                  - LargeInt.fromInt (off * 60))))
           end)))))
       | _ => NONE
     end
 
   fun formatRfc3339 (d : datetime) = DateTime.formatDateTimeISO d
-  fun parseRfc3339 s = DateTime.parseDateTimeISO s
+  fun parseRfc3339 s =
+    (* look at the year first: parseDateTimeISO goes through epoch arithmetic *)
+    case DateTime.parseISO
+           (Substring.string (Substring.takel (fn c => c <> #"T") (Substring.full s))) of
+      NONE => NONE
+    | SOME { year, ... } =>
+        if yearInRange year
+        then (case DateTime.parseDateTimeISO s of
+                SOME d => checkYear d
+              | NONE => NONE)
+        else NONE
 
   (* ---- XML DOM helpers --------------------------------------------------- *)
 
+  (* A core RSS or Atom element is in the same namespace as its parent (none
+     for RSS, Atom's own for Atom). Comparing it keeps extension elements such
+     as <atom:link> or <itunes:author> from passing for core ones. *)
+  fun isCoreChild name node =
+    let val parentNs = Xml.nsOf node
+    in fn Xml.Element { name = n, ns, ... } => n = name andalso ns = parentNs
+        | _ => false
+    end
+
   fun childElement name node =
-    List.find
-      (fn Xml.Element { name = n, ... } => n = name | _ => false)
-      (Xml.children node)
+    List.find (isCoreChild name node) (Xml.children node)
 
   fun childElements name node =
-    List.filter
-      (fn Xml.Element { name = n, ... } => n = name | _ => false)
-      (Xml.children node)
+    List.filter (isCoreChild name node) (Xml.children node)
 
   fun childTextOpt name node =
     case childElement name node of
@@ -173,13 +218,51 @@ struct
   fun getText name node =
     case childTextOpt name node of SOME t => t | NONE => ""
 
+  (* An Atom text construct. For type="xhtml" the text is the markup inside the
+     wrapper <div> (RFC 4287 section 3.1.1.3). *)
+  fun atomTextOpt name node =
+    case childElement name node of
+      NONE => NONE
+    | SOME e =>
+        let
+          fun isDiv n = Xml.localName n = SOME "div"
+        in
+          case (Xml.getAttr e "type", List.find isDiv (Xml.children e)) of
+            (SOME "xhtml", SOME d) =>
+              SOME (String.concat (List.map Xml.render (Xml.children d)))
+          | _ => SOME (Xml.textContent e)
+        end
+
+  fun getAtomText name node =
+    case atomTextOpt name node of SOME t => t | NONE => ""
+
+  (* The rel="alternate" link (the default when rel is absent, RFC 4287 section
+     4.2.7.2), or failing that the first link. *)
   fun hrefOf node =
-    case childElement "link" node of
-      SOME e => (case Xml.getAttr e "href" of SOME h => h | NONE => "")
-    | NONE => ""
+    let
+      val links = childElements "link" node
+      fun isAlternate e =
+        case Xml.getAttr e "rel" of
+          NONE => true
+        | SOME r => r = "alternate"
+      val chosen =
+        case List.find isAlternate links of
+          SOME e => SOME e
+        | NONE => (case links of e :: _ => SOME e | [] => NONE)
+    in
+      case chosen of
+        SOME e => (case Xml.getAttr e "href" of SOME h => h | NONE => "")
+      | NONE => ""
+    end
 
   fun parseDoc s =
-    Xml.parse s handle Xml.Xml m => raise Feed ("malformed XML: " ^ m)
+    let
+      (* sml-xml does not skip a UTF-8 byte order mark *)
+      val s = if String.isPrefix "\239\187\191" s
+              then String.extract (s, 3, NONE) else s
+    in
+      Xml.parse s handle Xml.Xml m => raise Feed ("malformed XML: " ^ m)
+    end
 
   fun rootName root =
     case Xml.localName root of
@@ -205,7 +288,9 @@ struct
       val () = if rootName root = "rss" then ()
                else raise Feed "not an RSS 2.0 document (root is not <rss>)"
       val channel =
-        case childElement "channel" root of
+        (* by local name alone: some feeds declare a default namespace on
+           <channel> rather than on <rss> *)
+        case List.find (fn n => Xml.localName n = SOME "channel") (Xml.children root) of
           SOME c => c | NONE => raise Feed "RSS document has no <channel>"
       val chUpdated =
         case childTextOpt "lastBuildDate" channel of
@@ -254,11 +339,11 @@ struct
   (* ---- Atom 1.0 ---------------------------------------------------------- *)
 
   fun parseAtomEntry node : item =
-    { title     = getText "title" node
+    { title     = getAtomText "title" node
     , link      = hrefOf node
     , id        = childTextOpt "id" node
-    , summary   = childTextOpt "summary" node
-    , content   = childTextOpt "content" node
+    , summary   = atomTextOpt "summary" node
+    , content   = atomTextOpt "content" node
     , published = (case childTextOpt "published" node of
                      SOME t => parseRfc3339 t | NONE => NONE)
     , updated   = (case childTextOpt "updated" node of
@@ -272,9 +357,9 @@ struct
       val () = if rootName root = "feed" then ()
                else raise Feed "not an Atom 1.0 document (root is not <feed>)"
     in
-      { title       = getText "title" root
+      { title       = getAtomText "title" root
       , link        = hrefOf root
-      , description = getText "subtitle" root
+      , description = getAtomText "subtitle" root
       , updated     = (case childTextOpt "updated" root of
                          SOME t => parseRfc3339 t | NONE => NONE)
       , items       = List.map parseAtomEntry (childElements "entry" root) }

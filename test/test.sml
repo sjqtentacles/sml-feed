@@ -120,6 +120,147 @@ struct
       val () = checkBool "valid numeric-offset date still parses"
                  (true, F.parseRfc822 "Mon, 06 Sep 2021 16:45:00 +0000" = SOME d1)
 
+      (* `safe` turns an escaping exception into a failed check *)
+      fun safe f = f () handle _ => false
+      fun is822 (s, want) = safe (fn () => F.parseRfc822 s = want)
+      fun is3339 (s, want) = safe (fn () => F.parseRfc3339 s = want)
+      val () = section "RFC-822 fields are validated"
+      val () = List.app (fn s => check ("NONE: " ^ s) (is822 (s, NONE)))
+                 [ "99 Jan 2021 25:61:61 GMT"
+                 , "31 Feb 2021 10:00:00 +0100"
+                 , "31 Feb 2021 10:00:00 GMT"
+                 , "00 Jan 2021 10:00:00 GMT"
+                 , "06 Sep 2021 24:00:00 GMT"
+                 , "06 Sep 2021 16:60:00 GMT"
+                 , "06 Sep 2021 16:45:61 GMT"
+                 , "06 Sep 2021 16:45:00 +2400"
+                 , "06 Sep 2021 16:45:00 +0160"
+                 , "06 Sep 2021 16:45:00 +-1-1"
+                 , "6th Sep 2021x 16:45:00 GMT"
+                 , "06 Sep -021 16:45:00 GMT"
+                 , "06 Sep 1 16:45:00 GMT"
+                 , "06 Sep 2021 16 GMT" ]
+      val () = check "29 Feb in a leap year"
+                 (is822 ("29 Feb 2020 23:59:59 GMT", SOME (dt (2020, 2, 29, 23, 59, 59))))
+      val () = check "offset +2359"
+                 (is822 ("07 Sep 2021 16:44:00 +2359", SOME d1))
+      val () = check "offset -0530 crosses midnight"
+                 (is822 ("06 Sep 2021 23:00:00 -0530", SOME (dt (2021, 9, 7, 4, 30, 0))))
+
+      val () = check "leap second"
+                 (is822 ("Sat, 31 Dec 2016 23:59:60 GMT", SOME (dt (2016, 12, 31, 23, 59, 60))))
+      val () = check "leap second with an offset"
+                 (is822 ("31 Dec 2016 18:59:60 -0500", SOME (dt (2016, 12, 31, 23, 59, 60))))
+      val () = check "leap second on an impossible date"
+                 (is822 ("31 Feb 2016 23:59:60 GMT", NONE))
+      val () = checkString "leap second formats back"
+                 ("Sat, 31 Dec 2016 23:59:60 GMT",
+                  F.formatRfc822 (dt (2016, 12, 31, 23, 59, 60)))
+
+      val () = section "years are limited to 0-9999"
+      val () = check "RFC-822 year 6000000 with offset"
+                 (is822 ("06 Sep 6000000 16:45:00 +0100", NONE))
+      val () = check "RFC-822 year 6000000 GMT"
+                 (is822 ("06 Sep 6000000 16:45:00 GMT", NONE))
+      val () = check "RFC-822 year 10000" (is822 ("06 Sep 10000 16:45:00 GMT", NONE))
+      val () = check "RFC-822 year 9999"
+                 (is822 ("31 Dec 9999 23:59:59 GMT", SOME (dt (9999, 12, 31, 23, 59, 59))))
+      val () = check "RFC-822 offset leaving year 9999"
+                 (is822 ("31 Dec 9999 23:59:59 -0100", NONE))
+      val () = check "RFC-3339 year 6000000"
+                 (is3339 ("6000000-09-06T16:45:00Z", NONE))
+      val () = check "RFC-3339 year 10000" (is3339 ("10000-01-01T00:00:00Z", NONE))
+      val () = check "RFC-3339 year 9999"
+                 (is3339 ("9999-12-31T23:59:59Z", SOME (dt (9999, 12, 31, 23, 59, 59))))
+      val () = check "RFC-3339 offset"
+                 (is3339 ("2021-09-06T17:45:00+01:00", SOME d1))
+      val () = check "RFC-3339 garbage" (is3339 ("not a date", NONE))
+
+      val () = section "RFC-822 zones, short years, optional seconds"
+      val () = List.app (fn (z, h) =>
+                   check z (is822 ("Mon, 06 Sep 2021 " ^ h ^ ":45:00 " ^ z, SOME d1)))
+                 [ ("EST", "11"), ("EDT", "12"), ("CST", "10"), ("CDT", "11")
+                 , ("MST", "09"), ("MDT", "10"), ("PST", "08"), ("PDT", "09")
+                 , ("UT", "16"), ("Z", "16"), ("gmt", "16"), ("est", "11") ]
+      val () = check "EST crosses midnight"
+                 (is822 ("06 Sep 2021 20:00:00 EST", SOME (dt (2021, 9, 7, 1, 0, 0))))
+      val () = check "unknown zone" (is822 ("06 Sep 2021 16:45:00 XYZ", NONE))
+      val () = check "no seconds" (is822 ("Mon, 06 Sep 2021 16:45 GMT", SOME d1))
+      val () = check "month in upper case" (is822 ("06 SEP 2021 16:45:00 GMT", SOME d1))
+      val () = List.app (fn (y, want) =>
+                   check ("year " ^ y)
+                     (is822 ("06 Sep " ^ y ^ " 16:45:00 GMT", SOME (dt (want, 9, 6, 16, 45, 0)))))
+                 [ ("21", 2021), ("00", 2000), ("49", 2049), ("50", 1950), ("99", 1999)
+                 , ("121", 2021), ("0021", 21) ]
+      val () = checkBool "a year below 1000 round-trips"
+                 (true, F.parseRfc822 (F.formatRfc822 (dt (21, 9, 6, 16, 45, 0)))
+                        = SOME (dt (21, 9, 6, 16, 45, 0)))
+
+      (* ---- extension elements, link choice, BOM, xhtml ------------------ *)
+      val wordpress =
+        "<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\" \
+        \xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"><channel>\
+        \<title>T</title>\
+        \<atom:link href=\"http://example.org/feed\" rel=\"self\"/>\
+        \<link>http://example.org/</link>\
+        \<item><itunes:title>Long</itunes:title><title>Short</title>\
+        \<itunes:author>Pod</itunes:author></item>\
+        \</channel></rss>"
+      val wp = F.parseRss wordpress
+      val () = section "extension elements do not shadow core ones"
+      val () = checkString "channel link after atom:link" ("http://example.org/", #link wp)
+      val () = checkString "item title after itunes:title"
+                 ("Short", #title (List.hd (#items wp)))
+      val () = checkBool "itunes:author is not author"
+                 (true, #author (List.hd (#items wp)) = NONE)
+      val () = checkString "RSS in a default namespace still parses"
+                 ("T", #title (F.parseRss
+                    "<rss xmlns=\"urn:x\"><channel><title>T</title></channel></rss>"))
+      val () = check "default namespace declared on <channel>"
+                 (safe (fn () =>
+                    let val f = F.parse "<rss><channel xmlns='http://x'><title>t</title>\
+                                        \<item><title>i</title></item></channel></rss>"
+                    in #title f = "t" andalso List.map #title (#items f) = ["i"] end))
+      val () = checkString "prefixed Atom still parses"
+                 ("T", #title (F.parseAtom
+                    "<a:feed xmlns:a=\"http://www.w3.org/2005/Atom\"><a:title>T</a:title></a:feed>"))
+
+      fun atomWith body =
+        F.parseAtom ("<feed xmlns=\"http://www.w3.org/2005/Atom\">" ^ body ^ "</feed>")
+      fun atomLink body = #link (atomWith body)
+      val self = "<link rel=\"self\" href=\"http://example.org/feed.atom\"/>"
+      val () = section "Atom link prefers rel=alternate"
+      val () = checkString "link without rel after self"
+                 ("http://example.org/", atomLink (self ^ "<link href=\"http://example.org/\"/>"))
+      val () = checkString "rel=alternate after self"
+                 ("http://example.org/",
+                  atomLink (self ^ "<link rel=\"alternate\" href=\"http://example.org/\"/>"))
+      val () = checkString "only a self link"
+                 ("http://example.org/feed.atom", atomLink self)
+      val () = checkString "entry link after an enclosure"
+                 ("http://example.org/1",
+                  #link (List.hd (#items (atomWith
+                    "<entry><link rel=\"enclosure\" href=\"http://example.org/1.mp3\"/>\
+                    \<link href=\"http://example.org/1\"/></entry>"))))
+
+      val () = section "UTF-8 byte order mark is skipped"
+      val () = checkBool "RSS"
+                 (true, safe (fn () => F.parse ("\239\187\191" ^ rssDoc) = F.parse rssDoc))
+      val () = checkBool "Atom"
+                 (true, safe (fn () => F.parse ("\239\187\191" ^ atomDoc) = F.parse atomDoc))
+
+      val () = section "Atom type=xhtml keeps its markup"
+      val xh = List.hd (#items (atomWith
+                 "<entry><title type=\"xhtml\"><div xmlns=\"http://www.w3.org/1999/xhtml\">\
+                 \A <i>b</i></div></title>\
+                 \<summary type=\"text\">x &amp; y</summary>\
+                 \<content type=\"xhtml\"><div xmlns=\"http://www.w3.org/1999/xhtml\">\
+                 \<p>Hi <b>there</b> &amp; you</p></div></content></entry>"))
+      val () = checkBool "content"
+                 (true, #content xh = SOME "<p>Hi <b>there</b> &amp; you</p>")
+      val () = checkString "title" ("A <i>b</i>", #title xh)
+      val () = checkBool "type=text is unchanged" (true, #summary xh = SOME "x & y")
+
       (* ---- RSS parsing ------------------------------------------------- *)
       val rss = F.parseRss rssDoc
       val () = section "parseRss: channel fields"
