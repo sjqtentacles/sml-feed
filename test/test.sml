@@ -364,17 +364,16 @@ struct
                           (F.toAtom (feed ("http://f/", SOME d1,
                                            [item ("", SOME "urn:1", NONE, NONE)])))))
                   handle _ => false)
-      fun toAtomFails f = (ignore (F.toAtom f); "no exception")
-                          handle F.Feed m => m | e => exnName e
-      val () = checkString "no feed id"
-                 ("toAtom: the feed has no link to use as its id",
-                  toAtomFails (feed ("", SOME d1, [])))
-      val () = checkString "no date anywhere"
-                 ("toAtom: the feed has no updated date and no dated item",
-                  toAtomFails (feed ("http://f/", NONE, [dated (NONE, NONE)])))
-      val () = checkString "no entry id"
-                 ("toAtom: the item \"I\" has no id and no link",
-                  toAtomFails (feed ("http://f/", SOME d1, [item ("", NONE, NONE, NONE)])))
+      (* nothing to derive from: the rest is still written, and reads back *)
+      fun survives f = back f = SOME f
+      val () = check "no feed link" (survives (feed ("", SOME d1, [])))
+      val () = check "an Atom feed without a link converts"
+                 (survives (F.parseAtom
+                    "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>T</title><id>urn:f</id></feed>"))
+      val () = check "no date anywhere"
+                 (survives (feed ("http://f/", NONE, [item ("http://f/1", SOME "urn:1", NONE, NONE)])))
+      val () = check "no entry id or link"
+                 (survives (feed ("http://f/", SOME d1, [item ("", NONE, NONE, SOME d1)])))
 
       (* ---- error handling ---------------------------------------------- *)
       val () = section "errors"

@@ -384,18 +384,13 @@ struct
   fun toAtom (f : feed) : string =
     let
       (* RFC 4287 requires an id and an updated date on the feed and on every
-         entry; derive a missing one, or say which it is. *)
-      fun required what vopt =
-        case vopt of SOME v => v | NONE => raise Feed ("toAtom: " ^ what)
+         entry; derive a missing one where the model has something to use. *)
       fun nonEmpty s = if s = "" then NONE else SOME s
       fun entryDate (it : item) = firstSome [#updated it, #published it]
-      val feedId = required "the feed has no link to use as its id" (nonEmpty (#link f))
       val feedUpdated =
-        required "the feed has no updated date and no dated item"
-          (firstSome [#updated f, newest (List.mapPartial entryDate (#items f))])
+        firstSome [#updated f, newest (List.mapPartial entryDate (#items f))]
       fun entryId (it : item) =
-        required ("the item \"" ^ #title it ^ "\" has no id and no link")
-          (firstSome [Option.mapPartial nonEmpty (#id it), nonEmpty (#link it)])
+        firstSome [Option.mapPartial nonEmpty (#id it), nonEmpty (#link it), #id it]
       fun textElem (name, s) =
         Xml.Element { name = name, ns = NONE, attrs = [], children = [Xml.Text s] }
       fun elem (name, attrs, children) =
@@ -403,9 +398,8 @@ struct
       fun optText name vopt =
         case vopt of SOME v => [textElem (name, v)] | NONE => []
       fun textElemNE (name, v) = if v = "" then [] else [textElem (name, v)]
-      fun dateElem (name, d) = textElem (name, formatRfc3339 d)
       fun optDate name dopt =
-        case dopt of SOME d => [dateElem (name, d)] | NONE => []
+        case dopt of SOME d => [textElem (name, formatRfc3339 d)] | NONE => []
       fun authorNode aopt =
         case aopt of
           SOME a => [elem ("author", [], [textElem ("name", a)])]
@@ -416,18 +410,18 @@ struct
         elem ("entry", [],
           [ textElem ("title", #title it) ]
           @ linkNode (#link it)
-          @ [ textElem ("id", entryId it) ]
+          @ optText "id" (entryId it)
           @ optDate "published" (#published it)
-          @ [ dateElem ("updated", getOpt (entryDate it, feedUpdated)) ]
+          @ optDate "updated" (firstSome [entryDate it, feedUpdated])
           @ optText "summary" (#summary it)
           @ optText "content" (#content it)
           @ authorNode (#author it))
       val feedChildren =
         [ textElem ("title", #title f)
-        , textElem ("id", feedId) ]   (* feed-level id synthesized from link *)
+        , textElem ("id", #link f) ]   (* feed-level id synthesized from link *)
         @ linkNode (#link f)
         @ textElemNE ("subtitle", #description f)
-        @ [ dateElem ("updated", feedUpdated) ]
+        @ optDate "updated" feedUpdated
         @ List.map entryNode (#items f)
       val feedEl =
         Xml.Element
