@@ -39,7 +39,7 @@ sig
     , items       : item list }
 
   (* Raised on malformed input (bad XML, wrong root element, missing required
-     channel/feed children). *)
+     channel/feed children), and by toAtom when it cannot derive an id or date. *)
   exception Feed of string
 
   (* Parse an RSS 2.0 document (root <rss>). *)
@@ -51,7 +51,12 @@ sig
 
   (* Serialize the model as an RSS 2.0 document (stable element ordering). *)
   val toRss  : feed -> string
-  (* Serialize the model as an Atom 1.0 document (stable element ordering). *)
+  (* Serialize the model as an Atom 1.0 document (stable element ordering).
+     Atom requires an id and an updated date on the feed and on each entry. The
+     feed's id is its link. An entry without an id uses its link; one without
+     `updated` uses `published`, then the feed's date; a feed without `updated`
+     uses its newest item date. Raises Feed, naming what is missing, when that
+     finds nothing. An empty link is left out. *)
   val toAtom : feed -> string
 
   (* RFC-822 date used by RSS <pubDate>/<lastBuildDate>, always in GMT, e.g.

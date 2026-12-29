@@ -323,6 +323,59 @@ struct
       val () = checkBool "RSS model survives Atom round-trip"
                  (true, F.parseAtom (F.toAtom rss) = rss)
 
+      (* ---- elements Atom requires --------------------------------------- *)
+      val () = section "toAtom always writes id and updated"
+      fun item (link, id, published, updated) : F.item =
+        { title = "I", link = link, id = id, summary = NONE, content = NONE
+        , published = published, updated = updated, author = NONE }
+      fun feed (link, updated, items) : F.feed =
+        { title = "T", link = link, description = "", updated = updated, items = items }
+      fun back f = SOME (F.parseAtom (F.toAtom f)) handle _ => NONE
+      fun entryOf f = case back f of
+                        SOME { items = [i], ... } => SOME i
+                      | _ => NONE
+      fun entryId i = Option.map #id (entryOf (feed ("http://f/", SOME d1, [i])))
+      fun entryUpdated (upd, i) = Option.map #updated (entryOf (feed ("http://f/", upd, [i])))
+      val () = check "entry id falls back to link"
+                 (entryId (item ("http://f/1", NONE, NONE, SOME d1)) = SOME (SOME "http://f/1"))
+      val () = check "an empty entry id does too"
+                 (entryId (item ("http://f/1", SOME "", NONE, SOME d1)) = SOME (SOME "http://f/1"))
+      val () = check "entry id is kept"
+                 (entryId (item ("http://f/1", SOME "urn:1", NONE, SOME d1)) = SOME (SOME "urn:1"))
+      val () = check "entry updated is kept"
+                 (entryUpdated (SOME d1, item ("http://f/1", NONE, SOME d1, SOME d2)) = SOME (SOME d2))
+      val () = check "entry updated falls back to published"
+                 (entryUpdated (SOME d1, item ("http://f/1", NONE, SOME d2, NONE)) = SOME (SOME d2))
+      val () = check "then to the feed's date"
+                 (entryUpdated (SOME d1, item ("http://f/1", NONE, NONE, NONE)) = SOME (SOME d1))
+      fun feedUpdated items = Option.map #updated (back (feed ("http://f/", NONE, items)))
+      fun dated (p, u) = item ("http://f/1", NONE, p, u)
+      val () = check "feed updated falls back to the newest item"
+                 (feedUpdated [dated (NONE, SOME d1), dated (SOME d2, NONE), dated (NONE, NONE)]
+                  = SOME (SOME d2))
+      val () = check "in any order"
+                 (feedUpdated [dated (NONE, SOME d2), dated (NONE, SOME d1)] = SOME (SOME d2))
+      val () = check "an undated item then gets the same date"
+                 (Option.map (List.map #updated o #items)
+                    (back (feed ("http://f/", NONE, [dated (NONE, NONE), dated (NONE, SOME d2)])))
+                  = SOME [SOME d2, SOME d2])
+      val () = check "an item without a link has no <link>"
+                 ((not (String.isSubstring "href=\"\""
+                          (F.toAtom (feed ("http://f/", SOME d1,
+                                           [item ("", SOME "urn:1", NONE, NONE)])))))
+                  handle _ => false)
+      fun toAtomFails f = (ignore (F.toAtom f); "no exception")
+                          handle F.Feed m => m | e => exnName e
+      val () = checkString "no feed id"
+                 ("toAtom: the feed has no link to use as its id",
+                  toAtomFails (feed ("", SOME d1, [])))
+      val () = checkString "no date anywhere"
+                 ("toAtom: the feed has no updated date and no dated item",
+                  toAtomFails (feed ("http://f/", NONE, [dated (NONE, NONE)])))
+      val () = checkString "no entry id"
+                 ("toAtom: the item \"I\" has no id and no link",
+                  toAtomFails (feed ("http://f/", SOME d1, [item ("", NONE, NONE, NONE)])))
+
       (* ---- error handling ---------------------------------------------- *)
       val () = section "errors"
       val () = checkRaises "parseRss on Atom doc"

@@ -18,7 +18,7 @@ read from the environment, and element/attribute ordering on output is fixed.
 
 ## Status
 
-- 116 assertions, green on MLton and Poly/ML (byte-identical output).
+- 129 assertions, green on MLton and Poly/ML (byte-identical output).
 - Vendors `sml-xml` (+ `sml-unicode`) and `sml-datetime` (Layout B), so the repo
   builds standalone.
 - RFC-conformant dates: RSS `pubDate`/`lastBuildDate` use **RFC 822**
@@ -141,6 +141,7 @@ val parseRfc3339  : string -> datetime option
 | `parse s` | inspect the root element: `<rss>` → `parseRss`, `<feed>` → `parseAtom`; raises `Feed` otherwise |
 | `parseRss s` / `parseAtom s` | map the channel/feed element tree onto the unified model; raises `Feed` on malformed XML or wrong root |
 | `toRss f` / `toAtom f` | render the model as a well-formed document with a fixed XML declaration and stable element ordering |
+| `toAtom` only | Atom requires an id and an `updated` date everywhere: an entry's id falls back to its link, its date to `published` and then to the feed's; the feed's id is its link, its date falls back to the newest item's. Raises `Feed` when nothing can be derived; an empty link is left out |
 | `formatRfc822 d` | RFC-822 date in GMT, derived from the datetime fields and `DateTime.dayOfWeek` |
 | `parseRfc822 s` | parse an RFC-822 date (day-of-week and seconds optional; `GMT`/`UT`/`Z`, the US zones `EST`…`PDT` or numeric `±HHMM` offsets; two-digit years 00–49 are 20xx, 50–99 are 19xx), folding the offset into UTC; `NONE` on failure |
 
@@ -159,7 +160,8 @@ val parseRfc3339  : string -> datetime option
 | item `author` | `item/author` | `entry/author/name` |
 
 Because the RSS model uses only fields Atom can also express, `parseRss` followed
-by `toAtom`/`parseAtom` is the identity on the model.
+by `toAtom`/`parseAtom` is the identity on the model, provided the feed and its
+items have a link, an id and a date (missing ones are filled in as above).
 
 ## Build & test
 
