@@ -58,17 +58,18 @@ sig
      "Mon, 06 Sep 2021 16:45:00 GMT". Formatted deterministically from the
      datetime fields (sml-datetime has no RFC-822 helper).
 
-     parseRfc822 returns NONE on any malformed input and NEVER raises. Every
-     numeric field (year/month/day/hh/mm/ss and the timezone offset) is parsed
-     through a bounds-checked conversion against a fixed 32-bit range, and every
-     substring is length-guarded, so an over-range digit run (past 2^31) or a
-     truncated timezone token yields NONE identically on MLton (32-bit default
-     int) and Poly/ML (63-bit int) instead of raising Overflow /
-     Subscript on one and silently succeeding on the other. *)
+     parseRfc822 returns NONE on any malformed input and NEVER raises,
+     identically on MLton and Poly/ML. Numeric fields must be all digits and the
+     date and time must exist (no 31 Feb, no hour 25), except that second 60, a
+     leap second, is kept as is. The day name and the seconds are optional; month and zone names match in any letter case. Zones
+     are GMT/UT/UTC/Z, EST/EDT/CST/CDT/MST/MDT/PST/PDT or +HHMM/-HHMM. A
+     two-digit year means 20xx for 00-49 and 19xx for 50-99; three digits mean
+     1900 plus the value. *)
   val formatRfc822 : datetime -> string
   val parseRfc822  : string -> datetime option
 
-  (* RFC-3339 date used by Atom, e.g. "2021-09-06T16:45:00Z". *)
+  (* RFC-3339 date used by Atom, e.g. "2021-09-06T16:45:00Z". parseRfc3339
+     accepts years 0000-9999 and returns NONE on anything malformed. *)
   val formatRfc3339 : datetime -> string
   val parseRfc3339  : string -> datetime option
 end
