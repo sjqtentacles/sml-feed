@@ -260,6 +260,21 @@ struct
                  (true, #content xh = SOME "<p>Hi <b>there</b> &amp; you</p>")
       val () = checkString "title" ("A <i>b</i>", #title xh)
       val () = checkBool "type=text is unchanged" (true, #summary xh = SOME "x & y")
+      fun xhtml markup =
+        #title (List.hd (#items (atomWith
+          ("<entry><title type=\"xhtml\">" ^ markup ^ "</title></entry>"))))
+      val () = checkString "prefixed div" ("A <i>b</i>",
+                 xhtml "<h:div xmlns:h=\"http://www.w3.org/1999/xhtml\">A <h:i>b</h:i></h:div>")
+      val () = checkString "div without a namespace" ("<i>b</i>", xhtml "<div><i>b</i></div>")
+      val () = checkString "markup of another namespace keeps its declaration"
+                 ("<i>x<m:mi xmlns:m=\"urn:m\">y</m:mi></i>",
+                  xhtml "<div xmlns=\"http://www.w3.org/1999/xhtml\">\
+                        \<i>x<m:mi xmlns:m=\"urn:m\">y</m:mi></i></div>")
+      (* m is declared outside the text, which must be readable on its own *)
+      val outer = xhtml "<div xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:m=\"urn:m\">\
+                        \<m:mi>y</m:mi></div>"
+      val () = checkBool "a declaration outside the text is added"
+                 (true, (Xml.nsOf (Xml.parse outer) = SOME "urn:m") handle Xml.Xml _ => false)
 
       (* ---- RSS parsing ------------------------------------------------- *)
       val rss = F.parseRss rssDoc

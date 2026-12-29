@@ -218,8 +218,21 @@ struct
   fun getText name node =
     case childTextOpt name node of SOME t => t | NONE => ""
 
+  (* `node` without the namespace `ns` on it and on what it holds, so that
+     Xml.render adds no xmlns to it. Elements of another namespace are left as
+     they are, with their contents: those need their declarations. *)
+  fun dropNs ns node =
+    case node of
+      Xml.Element { name, ns = ns', attrs, children } =>
+        if ns' = ns
+        then Xml.Element { name = name, ns = NONE, attrs = attrs
+                         , children = List.map (dropNs ns) children }
+        else node
+    | _ => node
+
   (* An Atom text construct. For type="xhtml" the text is the markup inside the
-     wrapper <div> (RFC 4287 section 3.1.1.3). *)
+     wrapper <div> (RFC 4287 section 3.1.1.3), which is a fragment in the
+     namespace of that <div>, with no xmlns of its own. *)
   fun atomTextOpt name node =
     case childElement name node of
       NONE => NONE
@@ -229,7 +242,7 @@ struct
         in
           case (Xml.getAttr e "type", List.find isDiv (Xml.children e)) of
             (SOME "xhtml", SOME d) =>
-              SOME (String.concat (List.map Xml.render (Xml.children d)))
+              SOME (String.concat (List.map (Xml.render o dropNs (Xml.nsOf d)) (Xml.children d)))
           | _ => SOME (Xml.textContent e)
         end
 
@@ -256,13 +269,7 @@ struct
     end
 
   fun parseDoc s =
-    let
-      (* sml-xml does not skip a UTF-8 byte order mark *)
-      val s = if String.isPrefix "\239\187\191" s
-              then String.extract (s, 3, NONE) else s
-    in
-      Xml.parse s handle Xml.Xml m => raise Feed ("malformed XML: " ^ m)
-    end
+    Xml.parse s handle Xml.Xml m => raise Feed ("malformed XML: " ^ m)
 
   fun rootName root =
     case Xml.localName root of

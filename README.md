@@ -18,7 +18,7 @@ read from the environment, and element/attribute ordering on output is fixed.
 
 ## Status
 
-- 130 assertions, green on MLton and Poly/ML (byte-identical output).
+- 134 assertions, green on MLton and Poly/ML (byte-identical output).
 - Vendors `sml-xml` (+ `sml-unicode`) and `sml-datetime` (Layout B), so the repo
   builds standalone.
 - RFC-conformant dates: RSS `pubDate`/`lastBuildDate` use **RFC 822**
