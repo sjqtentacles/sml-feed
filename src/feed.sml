@@ -218,8 +218,21 @@ struct
   fun getText name node =
     case childTextOpt name node of SOME t => t | NONE => ""
 
+  (* `node` without the namespace `ns` on it and on what it holds, so that
+     Xml.render adds no xmlns to it. Elements of another namespace are left as
+     they are, with their contents: those need their declarations. *)
+  fun dropNs ns node =
+    case node of
+      Xml.Element { name, ns = ns', attrs, children } =>
+        if ns' = ns
+        then Xml.Element { name = name, ns = NONE, attrs = attrs
+                         , children = List.map (dropNs ns) children }
+        else node
+    | _ => node
+
   (* An Atom text construct. For type="xhtml" the text is the markup inside the
-     wrapper <div> (RFC 4287 section 3.1.1.3). *)
+     wrapper <div> (RFC 4287 section 3.1.1.3), which is a fragment in the
+     namespace of that <div>, with no xmlns of its own. *)
   fun atomTextOpt name node =
     case childElement name node of
       NONE => NONE
@@ -229,7 +242,7 @@ struct
         in
           case (Xml.getAttr e "type", List.find isDiv (Xml.children e)) of
             (SOME "xhtml", SOME d) =>
-              SOME (String.concat (List.map Xml.render (Xml.children d)))
+              SOME (String.concat (List.map (Xml.render o dropNs (Xml.nsOf d)) (Xml.children d)))
           | _ => SOME (Xml.textContent e)
         end
 
@@ -256,13 +269,7 @@ struct
     end
 
   fun parseDoc s =
-    let
-      (* sml-xml does not skip a UTF-8 byte order mark *)
-      val s = if String.isPrefix "\239\187\191" s
-              then String.extract (s, 3, NONE) else s
-    in
-      Xml.parse s handle Xml.Xml m => raise Feed ("malformed XML: " ^ m)
-    end
+    Xml.parse s handle Xml.Xml m => raise Feed ("malformed XML: " ^ m)
 
   fun rootName root =
     case Xml.localName root of
@@ -365,8 +372,32 @@ struct
       , items       = List.map parseAtomEntry (childElements "entry" root) }
     end
 
+  (* The latest of some UTC instants. Compared field by field: sml-datetime's
+     epoch arithmetic would overflow MLton's int for a far-off year. *)
+  fun newest (ds : datetime list) =
+    let
+      fun key ({ date, time } : datetime) =
+        [ #year date, #month date, #day date
+        , #hour time, #minute time, #second time, #nano time ]
+      fun later (d, NONE) = SOME d
+        | later (d, SOME m) =
+            if List.collate Int.compare (key d, key m) = GREATER then SOME d else SOME m
+    in List.foldl later NONE ds end
+
+  fun firstSome [] = NONE
+    | firstSome (SOME x :: _) = SOME x
+    | firstSome (NONE :: rest) = firstSome rest
+
   fun toAtom (f : feed) : string =
     let
+      (* RFC 4287 requires an id and an updated date on the feed and on every
+         entry; derive a missing one where the model has something to use. *)
+      fun nonEmpty s = if s = "" then NONE else SOME s
+      fun entryDate (it : item) = firstSome [#updated it, #published it]
+      val feedUpdated =
+        firstSome [#updated f, newest (List.mapPartial entryDate (#items f))]
+      fun entryId (it : item) =
+        firstSome [Option.mapPartial nonEmpty (#id it), nonEmpty (#link it), #id it]
       fun textElem (name, s) =
         Xml.Element { name = name, ns = NONE, attrs = [], children = [Xml.Text s] }
       fun elem (name, attrs, children) =
@@ -380,23 +411,24 @@ struct
         case aopt of
           SOME a => [elem ("author", [], [textElem ("name", a)])]
         | NONE => []
-      fun linkNode href = elem ("link", [("href", href)], [])
+      fun linkNode "" = []
+        | linkNode href = [elem ("link", [("href", href)], [])]
       fun entryNode (it : item) =
         elem ("entry", [],
-          [ textElem ("title", #title it)
-          , linkNode (#link it) ]
-          @ optText "id" (#id it)
+          [ textElem ("title", #title it) ]
+          @ linkNode (#link it)
+          @ optText "id" (entryId it)
           @ optDate "published" (#published it)
-          @ optDate "updated" (#updated it)
+          @ optDate "updated" (firstSome [entryDate it, feedUpdated])
           @ optText "summary" (#summary it)
           @ optText "content" (#content it)
           @ authorNode (#author it))
       val feedChildren =
         [ textElem ("title", #title f)
-        , textElem ("id", #link f)   (* feed-level id synthesized from link *)
-        , linkNode (#link f) ]
+        , textElem ("id", #link f) ]   (* feed-level id synthesized from link *)
+        @ linkNode (#link f)
         @ textElemNE ("subtitle", #description f)
-        @ optDate "updated" (#updated f)
+        @ optDate "updated" feedUpdated
         @ List.map entryNode (#items f)
       val feedEl =
         Xml.Element

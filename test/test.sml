@@ -260,6 +260,21 @@ struct
                  (true, #content xh = SOME "<p>Hi <b>there</b> &amp; you</p>")
       val () = checkString "title" ("A <i>b</i>", #title xh)
       val () = checkBool "type=text is unchanged" (true, #summary xh = SOME "x & y")
+      fun xhtml markup =
+        #title (List.hd (#items (atomWith
+          ("<entry><title type=\"xhtml\">" ^ markup ^ "</title></entry>"))))
+      val () = checkString "prefixed div" ("A <i>b</i>",
+                 xhtml "<h:div xmlns:h=\"http://www.w3.org/1999/xhtml\">A <h:i>b</h:i></h:div>")
+      val () = checkString "div without a namespace" ("<i>b</i>", xhtml "<div><i>b</i></div>")
+      val () = checkString "markup of another namespace keeps its declaration"
+                 ("<i>x<m:mi xmlns:m=\"urn:m\">y</m:mi></i>",
+                  xhtml "<div xmlns=\"http://www.w3.org/1999/xhtml\">\
+                        \<i>x<m:mi xmlns:m=\"urn:m\">y</m:mi></i></div>")
+      (* m is declared outside the text, which must be readable on its own *)
+      val outer = xhtml "<div xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:m=\"urn:m\">\
+                        \<m:mi>y</m:mi></div>"
+      val () = checkBool "a declaration outside the text is added"
+                 (true, (Xml.nsOf (Xml.parse outer) = SOME "urn:m") handle Xml.Xml _ => false)
 
       (* ---- RSS parsing ------------------------------------------------- *)
       val rss = F.parseRss rssDoc
@@ -322,6 +337,58 @@ struct
       val () = section "cross-format: RSS -> toAtom -> parseAtom"
       val () = checkBool "RSS model survives Atom round-trip"
                  (true, F.parseAtom (F.toAtom rss) = rss)
+
+      (* ---- elements Atom requires --------------------------------------- *)
+      val () = section "toAtom always writes id and updated"
+      fun item (link, id, published, updated) : F.item =
+        { title = "I", link = link, id = id, summary = NONE, content = NONE
+        , published = published, updated = updated, author = NONE }
+      fun feed (link, updated, items) : F.feed =
+        { title = "T", link = link, description = "", updated = updated, items = items }
+      fun back f = SOME (F.parseAtom (F.toAtom f)) handle _ => NONE
+      fun entryOf f = case back f of
+                        SOME { items = [i], ... } => SOME i
+                      | _ => NONE
+      fun entryId i = Option.map #id (entryOf (feed ("http://f/", SOME d1, [i])))
+      fun entryUpdated (upd, i) = Option.map #updated (entryOf (feed ("http://f/", upd, [i])))
+      val () = check "entry id falls back to link"
+                 (entryId (item ("http://f/1", NONE, NONE, SOME d1)) = SOME (SOME "http://f/1"))
+      val () = check "an empty entry id does too"
+                 (entryId (item ("http://f/1", SOME "", NONE, SOME d1)) = SOME (SOME "http://f/1"))
+      val () = check "entry id is kept"
+                 (entryId (item ("http://f/1", SOME "urn:1", NONE, SOME d1)) = SOME (SOME "urn:1"))
+      val () = check "entry updated is kept"
+                 (entryUpdated (SOME d1, item ("http://f/1", NONE, SOME d1, SOME d2)) = SOME (SOME d2))
+      val () = check "entry updated falls back to published"
+                 (entryUpdated (SOME d1, item ("http://f/1", NONE, SOME d2, NONE)) = SOME (SOME d2))
+      val () = check "then to the feed's date"
+                 (entryUpdated (SOME d1, item ("http://f/1", NONE, NONE, NONE)) = SOME (SOME d1))
+      fun feedUpdated items = Option.map #updated (back (feed ("http://f/", NONE, items)))
+      fun dated (p, u) = item ("http://f/1", NONE, p, u)
+      val () = check "feed updated falls back to the newest item"
+                 (feedUpdated [dated (NONE, SOME d1), dated (SOME d2, NONE), dated (NONE, NONE)]
+                  = SOME (SOME d2))
+      val () = check "in any order"
+                 (feedUpdated [dated (NONE, SOME d2), dated (NONE, SOME d1)] = SOME (SOME d2))
+      val () = check "an undated item then gets the same date"
+                 (Option.map (List.map #updated o #items)
+                    (back (feed ("http://f/", NONE, [dated (NONE, NONE), dated (NONE, SOME d2)])))
+                  = SOME [SOME d2, SOME d2])
+      val () = check "an item without a link has no <link>"
+                 ((not (String.isSubstring "href=\"\""
+                          (F.toAtom (feed ("http://f/", SOME d1,
+                                           [item ("", SOME "urn:1", NONE, NONE)])))))
+                  handle _ => false)
+      (* nothing to derive from: the rest is still written, and reads back *)
+      fun survives f = back f = SOME f
+      val () = check "no feed link" (survives (feed ("", SOME d1, [])))
+      val () = check "an Atom feed without a link converts"
+                 (survives (F.parseAtom
+                    "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>T</title><id>urn:f</id></feed>"))
+      val () = check "no date anywhere"
+                 (survives (feed ("http://f/", NONE, [item ("http://f/1", SOME "urn:1", NONE, NONE)])))
+      val () = check "no entry id or link"
+                 (survives (feed ("http://f/", SOME d1, [item ("", NONE, NONE, SOME d1)])))
 
       (* ---- error handling ---------------------------------------------- *)
       val () = section "errors"
